@@ -1,13 +1,13 @@
 import { playEvents, setMuted, unlock } from './audio.js';
 import { cleanCode, host, join } from './link.js';
-import { drawShip } from './ships.js';
+import { DRONE, drawPiece } from './ships.js';
 import {
-  FLEET, NAMES, SIZE, adopt, answers, createMatch, fire, isFree, isVertical, myTurn, outgoing, parsePacket, phase,
-  randomFleet, setReady, shipAt, squareName, winner,
+  NAMES, PIECES, POWERS, SHIPS, SIZE, act, adopt, canAct, createMatch, dive, dives, isFree, isVertical, outgoing,
+  parsePacket, phase, pieceAt, randomFleet, replay, setReady, sizeOf, squareName, torpedoLine, uavArea,
 } from './sim.js';
 
 const PROTOCOL = {
-  version: 1, // raise it whenever the packets or the rules change
+  version: 2, // raise it whenever the packets or the rules change
   prefix: 'battleships-',
   parsePick: (d) => (typeof d?.pick === 'object' && d.pick !== null ? {} : null), // nothing to pick in this game
   parseInput: parsePacket,
@@ -20,10 +20,11 @@ const menu = $('menu');
 let match = createMatch(0);
 let role = null; // null (not playing), 'host' or 'guest'
 let link = null;
-let picked = 0; // index in FLEET of the ship to place, or null
-let vertical = false;
-let pointed = null; // the own square under the mouse or the keyboard focus
-let shown = { replies: 0, incoming: 0, over: false }; // what the sounds have covered
+let picked = 0; // index in PIECES of the piece to place or to dive with, or null
+let vertical = false; // for placing, and for the torpedo
+let pointed = { own: null, enemy: null }; // the square under the mouse or the keyboard focus
+let aim = 'shot'; // or one of POWERS
+let shown = { moves: 0, horns: 0, over: false }; // what the sounds and effects have covered
 
 // Boards
 
@@ -67,91 +68,143 @@ function createBoard(root, onPick = () => {}) {
   return { root, squares };
 }
 
-// shots and replies have the same order. A shot without a reply is still in the air.
-function drawBoard({ root, squares }, { ships, shots, replies, preview = [], fits = true }) {
+const rowOf = (cell) => Math.floor(cell / SIZE) + 2; // grid lines; the first one holds the numbers
+const colOf = (cell) => cell % SIZE + 2;
+const areaOf = (cells) => {
+  const [a, b] = [cells[0], cells.at(-1)];
+  return `${rowOf(a)} / ${colOf(a)} / ${rowOf(b) + 1} / ${colOf(b) + 1}`;
+};
+
+// entries are the moves against this board, pieces are { kind, cells }.
+function drawBoard({ root, squares }, { pieces, entries, pending = null, preview = [], fits = true }) {
+  const marks = new Map(), seen = new Map();
+  for (const { move, reply } of entries) {
+    for (const [cell, kind] of reply.marks) (move.type === 'uav' ? seen : marks).set(cell, kind);
+  }
+  const latest = entries.at(-1);
+  const last = latest && latest.move.type !== 'uav' ? latest.reply.marks.at(-1)?.[0] : undefined;
   squares.forEach((square, cell) => {
-    const i = shots.indexOf(cell);
-    const mark = i < 0 ? '' : !replies[i] ? 'wait' : replies[i].hit ? 'hit' : 'miss';
-    const last = i >= 0 && i === shots.length - 1 ? ' last' : '';
+    const mark = marks.get(cell) ?? (cell === pending ? 'wait' : '');
+    const look = !mark && seen.get(cell);
     const ghost = preview.includes(cell) ? (fits ? ' good' : ' bad') : '';
-    square.className = `square ${mark}${last}${ghost}`;
-    const ship = ships.find((s) => s?.includes(cell));
-    square.ariaLabel = [squareName(cell), ship && NAMES[ship.length], mark === 'wait' ? 'fired' : mark].filter(Boolean).join(', ');
+    square.className = `square ${mark}${look ? ` seen seen-${look}` : ''}${cell === last ? ' last' : ''}${ghost}`;
+    const piece = pieces.find(({ cells }) => cells.includes(cell));
+    square.ariaLabel = [
+      squareName(cell), piece && NAMES[piece.kind], mark === 'wait' ? 'fired' : mark,
+      look && `UAV saw ${{ hit: 'a ship', miss: 'nothing', mine: 'a mine' }[look]}`,
+    ].filter(Boolean).join(', ');
   });
   for (const old of root.querySelectorAll('.ship')) old.remove();
-  for (const ship of ships.filter(Boolean)) {
-    const row = Math.floor(ship[0] / SIZE) + 2, col = ship[0] % SIZE + 2, down = isVertical(ship);
-    const sunk = ship.every((cell) => shots.includes(cell));
-    const node = el('div', `ship${sunk ? ' sunk' : ''}`, `${row} / ${col} / span ${down ? ship.length : 1} / span ${down ? 1 : ship.length}`);
-    node.innerHTML = drawShip(ship.length, down);
+  for (const { kind, cells } of pieces) {
+    const node = el('div', `ship${cells.every((cell) => marks.has(cell)) ? ' sunk' : ''}`, areaOf(cells));
+    node.innerHTML = drawPiece(kind, isVertical(cells));
     root.append(node);
   }
 }
 
-const own = createBoard($('own-board'), placeAt);
-const enemy = createBoard($('enemy-board'), shootAt);
+// A picture that flies over the board once.
+function showEffect({ root }, className, cells, html = '') {
+  const node = el('div', `fx ${className}`, areaOf(cells));
+  node.innerHTML = html;
+  node.style.setProperty('--way', cells.length > 1 && isVertical(cells) ? 'to bottom' : 'to right');
+  root.append(node);
+  setTimeout(() => node.remove(), 1800);
+}
+
+const own = createBoard($('own-board'), (cell) => (match.ready ? diveAt(cell) : placeAt(cell)));
+const enemy = createBoard($('enemy-board'), attackAt);
 
 // Placement
 
 const nextToPlace = () => {
-  const i = match.ships.indexOf(null);
+  const i = match.pieces.indexOf(null);
   return i < 0 ? null : i;
 };
 
 function pickUp(i) {
-  if (match.ships[i]) vertical = isVertical(match.ships[i]);
-  match.ships[i] = null;
+  if (match.pieces[i]?.length > 1) vertical = isVertical(match.pieces[i]);
+  match.pieces[i] = null;
   picked = i;
 }
 
 function placeAt(cell) {
-  if (!role || match.ready) return;
-  const there = match.ships.findIndex((ship) => ship?.includes(cell));
+  if (!role) return;
+  const there = match.pieces.findIndex((piece) => piece?.includes(cell));
   if (there >= 0) pickUp(there);
   else if (picked !== null) {
-    const ship = shipAt(cell, FLEET[picked], vertical);
-    if (!isFree(match.ships, ship)) return;
-    match.ships[picked] = ship;
+    const piece = pieceAt(cell, sizeOf(PIECES[picked]), vertical);
+    if (!isFree(match.pieces, piece)) return;
+    match.pieces[picked] = piece;
     picked = nextToPlace();
-    pointed = null; // no red preview on top of the ship that was just placed
+    pointed.own = null; // no red preview on top of the piece that was just placed
   }
   render();
 }
 
 function rotate() {
-  if (!role || match.ready) return;
+  if (!role || (match.ready && aim !== 'torpedo')) return;
   vertical = !vertical;
   render();
 }
 
-function point(cell) {
-  if (cell === pointed) return;
-  pointed = cell;
-  if (role && !match.ready) render();
+function point(board, cell) {
+  if (cell === pointed[board]) return;
+  pointed[board] = cell;
+  if (role) render();
 }
 
-const tray = FLEET.map((size, i) => {
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+const tray = PIECES.map((kind, i) => {
   const button = document.createElement('button');
   button.type = 'button';
-  button.innerHTML = `${drawShip(size)}${NAMES[size][0].toUpperCase()}${NAMES[size].slice(1)} <small></small>`;
+  button.innerHTML = `${drawPiece(kind)}${capital(NAMES[kind])} <small></small>`;
   button.addEventListener('click', () => { pickUp(i); render(); });
   $('tray').append(button);
   return button;
 });
-const targets = FLEET.map((size) => {
+const targets = PIECES.slice(0, SHIPS).map((kind) => {
   const item = document.createElement('li');
-  item.innerHTML = drawShip(size);
+  item.innerHTML = drawPiece(kind);
   $('targets').append(item);
   return item;
 });
 
 // Match
 
-function shootAt(cell) {
-  if (!role || !fire(match, cell)) return;
-  playEvents([{ type: 'fire' }]);
+function moved(sound) {
+  aim = 'shot';
+  picked = null;
+  if (sound) playEvents([{ type: sound }]);
   send();
   render();
+}
+
+function attackAt(cell) {
+  if (role && aim !== 'dive' && act(match, aim === 'torpedo' ? { type: aim, cell, vertical } : { type: aim, cell })) {
+    moved(aim === 'shot' && 'fire'); // the powers sound when the answer arrives
+  }
+}
+
+// The first click picks the ship, the second one a square to move it onto.
+function diveAt(cell) {
+  if (!role || aim !== 'dive') return;
+  if (picked !== null && dive(match, picked, cell)) return moved();
+  const there = match.pieces.findIndex((piece) => piece.includes(cell));
+  picked = there >= 0 && there < SHIPS ? there : null;
+  render();
+}
+
+function aimWith(power) {
+  if (!canAct(match)) return;
+  // The torpedo button goes round: row, column, off.
+  if (power === 'torpedo' && aim === power && !vertical) vertical = true;
+  else {
+    aim = aim === power ? 'shot' : power;
+    vertical = false;
+  }
+  picked = null;
+  render();
+  if (aim === 'dive') own.root.scrollIntoView({ block: 'nearest' });
 }
 
 const send = () => (role === 'host' ? link.send : link.sendInput)(outgoing(match));
@@ -165,71 +218,132 @@ function receive(packet) {
   render();
 }
 
-const kind = (reply) => (reply.sunk ? 'sunk' : reply.hit ? 'hit' : 'miss');
+function soundOf({ move, reply }) {
+  if (reply.sunk) return reply.decoy ? 'duck' : 'sunk';
+  return reply.marks.at(-1)[1];
+}
 
+let hornTimer;
 function playNews() {
-  const incoming = answers(match.ships, match.foe.shots), over = phase(match) === 'over';
+  const { log, winner } = replay(match), over = phase(match) === 'over';
   const events = [];
-  if (match.replies.length > shown.replies) events.push({ type: kind(match.replies.at(-1)) });
-  if (incoming.length > shown.incoming) events.push({ type: kind(incoming.at(-1)) });
-  if (over && !shown.over) events.push({ type: winner(match) === match.me ? 'win' : 'lose' });
+  for (const entry of log.slice(shown.moves)) {
+    const { move, reply, player } = entry, board = player === match.me ? enemy : own;
+    if (move.type !== 'shot') events.push({ type: move.type });
+    if (move.type === 'uav') showEffect(board, 'uav', reply.marks.map(([cell]) => cell), DRONE);
+    if (move.type === 'torpedo') {
+      const line = torpedoLine(move.cell, move.vertical);
+      showEffect(board, 'torpedo', line.slice(0, line.indexOf(reply.marks.at(-1)[0]) + 1));
+    }
+    if (move.type === 'shot' || move.type === 'torpedo') events.push({ type: soundOf(entry) });
+  }
+  if (over && !shown.over) events.push({ type: winner === match.me ? 'win' : 'lose' });
+  if (match.foe.horns > shown.horns) {
+    events.push({ type: 'horn' });
+    $('horn-news').textContent = 'The enemy sounds the horn!';
+    clearTimeout(hornTimer);
+    hornTimer = setTimeout(() => { $('horn-news').textContent = ''; }, 2500);
+  }
   playEvents(events);
-  shown = { replies: match.replies.length, incoming: incoming.length, over };
+  shown = { moves: log.length, horns: match.foe.horns, over };
 }
 
-function report(who, shots, replies) {
-  const reply = replies.at(-1);
-  if (!reply) return '';
-  const square = squareName(shots[replies.length - 1]);
-  if (reply.sunk) return `${who} sank a ${NAMES[reply.sunk.length]} at ${square}.`;
-  return `${who} ${reply.hit ? 'hit a ship' : 'missed'} at ${square}.`;
+function report({ player, move, reply }) {
+  const me = player === match.me, who = me ? 'You' : 'The enemy', whose = me ? 'Your' : 'The enemy';
+  if (move.type === 'dive') return `${who} moved a ship by one square.`;
+  if (move.type === 'uav') {
+    const count = (kind) => reply.marks.filter((mark) => mark[1] === kind).length;
+    const ships = count('hit'), mines = count('mine');
+    const found = [ships && `${ships} ship square${ships > 1 ? 's' : ''}`, mines && `${mines} mine${mines > 1 ? 's' : ''}`];
+    return `${whose} UAV saw ${found.filter(Boolean).join(' and ') || 'only water'} around ${squareName(reply.marks[4][0])}.`;
+  }
+  const [cell, kind] = reply.marks.at(-1), square = squareName(cell);
+  const by = move.type === 'torpedo' ? `${whose} torpedo` : who;
+  if (kind === 'mine') return `${by} hit a mine at ${square}. ${me ? 'You lose your' : 'They lose their'} next turn.`;
+  if (reply.sunk) return `${by} sank a ${reply.decoy ? 'decoy' : NAMES[reply.sunk.length]} at ${square}${reply.decoy ? '. Quack!' : '.'}`;
+  if (kind === 'hit') return `${by} hit a ship at ${square}.`;
+  return move.type === 'torpedo' ? `${by} found nothing.` : `${who} missed at ${square}.`;
 }
 
-function describe(now, incoming) {
+const AIM_HELP = {
+  uav: 'UAV: pick the middle of a 3 x 3 area in enemy waters.',
+  torpedo: 'Torpedo: pick a line in enemy waters. It starts at the left, or at the top for a column.',
+  dive: 'Dive: pick one of your undamaged ships, then a marked square next to it.',
+};
+
+function describe(now, { log, turn, left, winner }) {
   if (!match.ready) {
-    return ['Place your 7 ships', `Pick a ship, then a square. Click a placed ship to move it.${match.foe.ready ? ' Your friend is ready.' : ''}`];
+    return ['Place your fleet', `7 ships, a decoy and 3 mines. Click a placed piece to move it.${match.foe.ready ? ' The enemy is ready.' : ''}`];
   }
-  if (now === 'place') return ['Waiting for your friend', 'They are still placing their ships.'];
-  const news = [report('You', match.shots, match.replies), report('Your friend', match.foe.shots, incoming)];
-  if (now === 'over') {
-    const won = winner(match) === match.me;
-    return [won ? 'You win the match' : 'Your friend wins the match', news[won ? 0 : 1]];
-  }
-  if (!myTurn(match)) return ["Your friend's turn", news.reverse().join(' ')];
-  return ['Your turn', news.join(' ').trim() || 'Pick a square in enemy waters.'];
+  if (now === 'place') return ['Waiting for the enemy', 'They are still placing their ships.'];
+  if (now === 'over') return [winner === match.me ? 'You win the match' : 'The enemy wins the match', report(log.at(-1))];
+  const title = `${turn === match.me ? 'Your turn' : "The enemy's turn"}${left > 1 ? ', 2 shots' : ''}`;
+  if (aim !== 'shot') return [title, AIM_HELP[aim]];
+  return [title, log.slice(-2).map(report).join(' ') || (turn === match.me ? 'Pick a square in enemy waters.' : 'They have the first shot.')];
 }
 
 function render() {
-  const now = phase(match), incoming = answers(match.ready ? match.ships : [], match.foe.shots);
-  const preview = !match.ready && picked !== null && pointed !== null ? shipAt(pointed, FLEET[picked], vertical) : [];
-  drawBoard(own, { ships: match.ships, shots: match.foe.shots, replies: incoming, preview, fits: isFree(match.ships, preview) });
+  const now = phase(match), state = replay(match), mine = canAct(match), { me } = match;
+  if (match.ready && !mine) {
+    aim = 'shot';
+    picked = null;
+  }
+  const diving = match.ready && aim === 'dive';
+  let preview = [];
+  if (diving && picked !== null) preview = [...dives(match, picked).keys()];
+  if (!match.ready && picked !== null && pointed.own !== null) preview = pieceAt(pointed.own, sizeOf(PIECES[picked]), vertical);
+  drawBoard(own, {
+    pieces: match.pieces.flatMap((cells, i) => (cells ? { kind: PIECES[i], cells } : [])),
+    entries: state.log.filter((entry) => entry.player !== me),
+    preview,
+    fits: diving || isFree(match.pieces, preview),
+  });
   own.root.classList.toggle('placing', !match.ready);
+  own.root.classList.toggle('powering', diving);
 
   $('dock').hidden = match.ready;
   tray.forEach((button, i) => {
     button.ariaPressed = String(picked === i);
-    button.classList.toggle('placed', Boolean(match.ships[i]));
-    button.querySelector('small').textContent = match.ships[i] ? 'placed' : '';
+    button.classList.toggle('placed', Boolean(match.pieces[i]));
+    button.querySelector('small').textContent = match.pieces[i] ? 'placed' : '';
   });
   $('rotate').textContent = `${vertical ? '↕' : '↔'} Rotate (R)`;
   $('ready').disabled = nextToPlace() !== null;
 
   $('enemy').hidden = !match.ready;
-  const sunk = match.replies.filter((r) => r.sunk).map((r) => r.sunk);
-  drawBoard(enemy, { ships: match.foe.ships ?? sunk, shots: match.shots, replies: match.replies });
-  enemy.root.classList.toggle('aiming', myTurn(match));
-  const sizes = sunk.map((ship) => ship.length);
+  const attacks = state.log.filter((entry) => entry.player === me);
+  const sunk = attacks.filter(({ reply }) => reply.sunk).map(({ reply }) => ({ kind: reply.decoy ? 'decoy' : reply.sunk.length, cells: reply.sunk }));
+  const target = pointed.enemy;
+  drawBoard(enemy, {
+    pieces: match.foe.pieces?.map((cells, i) => ({ kind: PIECES[i], cells })) ?? sunk,
+    entries: attacks,
+    pending: state.waiting ? match.moves[me].at(-1).cell : null,
+    preview: target === null ? [] : aim === 'uav' ? uavArea(target) : aim === 'torpedo' ? torpedoLine(target, vertical) : [],
+  });
+  enemy.root.classList.toggle('aiming', mine && aim === 'shot');
+  enemy.root.classList.toggle('powering', aim === 'uav' || aim === 'torpedo');
+  const kinds = sunk.map(({ kind }) => kind);
   targets.forEach((item, i) => {
-    const at = sizes.indexOf(FLEET[i]);
-    if (at >= 0) sizes.splice(at, 1);
+    const at = kinds.indexOf(PIECES[i]);
+    if (at >= 0) kinds.splice(at, 1);
     item.classList.toggle('sunk', at >= 0);
-    item.ariaLabel = `${NAMES[FLEET[i]]}, ${at >= 0 ? 'sunk' : 'afloat'}`;
+    item.ariaLabel = `${NAMES[PIECES[i]]}, ${at >= 0 ? 'sunk' : 'afloat'}`;
   });
 
-  const [title, detail] = describe(now, incoming);
+  $('powers').hidden = now !== 'fire';
+  for (const power of POWERS) {
+    const used = match.moves[me].some((move) => move.type === power);
+    $(power).disabled = used || !mine;
+    $(power).classList.toggle('used', used);
+    $(power).ariaPressed = String(aim === power);
+    $(power).title = used ? 'Already used' : '';
+  }
+  $('torpedo').textContent = `Torpedo${aim === 'torpedo' ? (vertical ? ' ↕' : ' ↔') : ''}`;
+
+  const [title, detail] = describe(now, state);
   if ($('title').textContent !== title) $('title').textContent = title;
   if ($('detail').textContent !== detail) $('detail').textContent = detail;
-  $('match').classList.toggle('your-turn', myTurn(match));
+  $('match').classList.toggle('your-turn', now === 'fire' && state.turn === me);
   $('result').hidden = now !== 'over';
   $('rematch').hidden = role === 'guest';
   $('waiting').hidden = role === 'host';
@@ -254,8 +368,10 @@ function showWait(message) {
 function resetView() {
   picked = 0;
   vertical = false;
-  pointed = null;
-  shown = { replies: 0, incoming: 0, over: false };
+  pointed = { own: null, enemy: null };
+  aim = 'shot';
+  shown = { moves: 0, horns: 0, over: false };
+  $('horn-news').textContent = '';
 }
 
 function play(newRole) {
@@ -328,8 +444,16 @@ $('join-form').addEventListener('submit', (e) => {
 $('copy').addEventListener('click', copyLink);
 $('cancel').addEventListener('click', () => leave());
 $('rotate').addEventListener('click', rotate);
-$('random').addEventListener('click', () => { match.ships = randomFleet(); picked = null; render(); });
+$('random').addEventListener('click', () => { match.pieces = randomFleet(); picked = null; render(); });
 $('ready').addEventListener('click', () => { setReady(match); send(); render(); });
+for (const power of POWERS) $(power).addEventListener('click', () => aimWith(power));
+$('horn').addEventListener('click', () => {
+  match.horns++;
+  playEvents([{ type: 'horn' }]);
+  send();
+  $('horn').disabled = true;
+  setTimeout(() => { $('horn').disabled = false; }, 2000);
+});
 $('rematch').addEventListener('click', () => {
   match = createMatch(0, match.round + 1, 1 - match.first);
   resetView();
@@ -342,11 +466,13 @@ $('resume').addEventListener('click', () => menu.close());
 $('mute').addEventListener('change', (e) => setMuted(e.target.checked));
 $('leave').addEventListener('click', () => leave());
 
-own.squares.forEach((square, cell) => {
-  square.addEventListener('mouseenter', () => point(cell));
-  square.addEventListener('focus', () => point(cell));
-});
-own.root.addEventListener('mouseleave', () => point(null));
+for (const [name, { root, squares }] of Object.entries({ own, enemy })) {
+  squares.forEach((square, cell) => {
+    square.addEventListener('mouseenter', () => point(name, cell));
+    square.addEventListener('focus', () => point(name, cell));
+  });
+  root.addEventListener('mouseleave', () => point(name, null));
+}
 
 addEventListener('keydown', (e) => {
   unlock();
@@ -364,8 +490,10 @@ addEventListener('pagehide', () => link?.close());
 const timer = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000)'])));
 timer.onmessage = () => { if (role) send(); };
 
-const sample = randomFleet();
-const salvo = [...sample[1], sample[3][0], sample[5][1], 4, 27, 38, 61, 83, 96].filter((cell, i, all) => all.indexOf(cell) === i);
-drawBoard(createBoard($('sample')), { ships: sample, shots: salvo, replies: answers(sample, salvo) });
+const sample = randomFleet().map((cells, i) => ({ kind: PIECES[i], cells }));
+const salvo = new Map([4, 27, 38, 61, 83, 96].map((cell) => [cell, 'miss']));
+for (const { kind, cells } of sample) for (const cell of cells) salvo.delete(cell);
+for (const cell of [...sample[1].cells, sample[3].cells[0], sample[5].cells[1]]) salvo.set(cell, 'hit');
+drawBoard(createBoard($('sample')), { pieces: sample, entries: [{ move: { type: 'shot' }, reply: { marks: [...salvo] } }] });
 
 readInvite();

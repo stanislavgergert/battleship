@@ -47,6 +47,12 @@ const SOUNDS = {
   miss() { noise(0.5, 900, 3200, 0.3, 0.25, 0.08); tone('sine', 420, 140, 0.18, 0.2, 0.25); },
   hit() { noise(0.6, 2600, 90, 0.8, 0.25); tone('triangle', 160, 40, 0.45, 0.6, 0.25); },
   sunk() { SOUNDS.hit(); noise(1.4, 700, 60, 0.6, 0.55, 0.05); tone('sawtooth', 190, 45, 1.3, 0.14, 0.6); },
+  mine() { SOUNDS.hit(); noise(1.1, 3200, 50, 0.9, 0.3); tone('sine', 90, 28, 1, 0.8, 0.3); },
+  duck() { [0.3, 0.55].forEach((delay) => tone('square', 700, 1300, 0.14, 0.16, delay)); },
+  uav() { tone('sawtooth', 150, 210, 1.5, 0.12, 0, 0.5); tone('sawtooth', 156, 217, 1.5, 0.12, 0, 0.5); [0.6, 0.9, 1.2].forEach((delay) => tone('sine', 1500, 1500, 0.08, 0.14, delay)); },
+  torpedo() { noise(0.3, 700, 2400, 0.4); noise(0.9, 500, 1100, 0.35, 0.15, 0.3); },
+  dive() { tone('sine', 420, 420, 0.35, 0.25); tone('sine', 420, 420, 0.35, 0.25, 0.45); noise(1.1, 900, 150, 0.35, 0.4, 0.2); },
+  horn() { [98, 123.5, 147].forEach((freq) => tone('sawtooth', freq, freq * 0.985, 1.5, 0.28, 0, 0.12)); },
   win() { [392, 523, 659, 784].forEach((freq, i) => tone('triangle', freq, freq, 0.3, 0.3, 1 + i * 0.14)); },
   lose() { [392, 330, 262].forEach((freq, i) => tone('triangle', freq, freq, 0.35, 0.3, 1 + i * 0.2)); },
 };

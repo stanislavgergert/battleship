@@ -32,13 +32,22 @@
     #join-form { margin-top: 24px; }
     #code { text-transform: uppercase; letter-spacing: 3px; }
     #room-code { margin: 0; font: 700 44px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 6px; color: var(--accent); }
-    #rules { margin: 24px 0; padding-top: 16px; border-top: 1px solid var(--line); }
+    #rules { margin: 24px 0; padding-top: 8px; border-top: 1px solid var(--line); }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 12px 0 0; }
+    dt { font-weight: 600; }
+    dd { margin: 0; color: var(--dim); }
 
     #match { --cell: clamp(24px, min((100vw - 128px) / 22, (100vh - 270px) / 11), 56px); min-height: 100vh; padding: 16px 24px 24px; }
     #match header { display: flex; align-items: start; justify-content: space-between; gap: 16px; max-width: calc(var(--cell) * 22 + 56px); min-height: 84px; margin: 0 auto 12px; }
     #title { margin: 0; font-size: 28px; font-weight: 700; line-height: 1.2; }
     .your-turn #title { color: var(--accent); }
     #detail { margin: 4px 0 0; color: var(--dim); }
+    #actions { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 8px; flex: none; }
+    #powers { display: flex; gap: 8px; }
+    #powers button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #241a00; }
+    #powers .used { text-decoration: line-through; }
+    #actions { position: relative; }
+    #horn-news { position: absolute; z-index: 4; top: 100%; right: 0; margin-top: 4px; padding: 0 8px; border-radius: 6px; background: var(--panel); color: var(--accent); white-space: nowrap; }
     .boards { display: flex; justify-content: center; gap: 24px 56px; }
     .boards > section { width: calc(var(--cell) * 11); }
     .boards h2 { margin: 0 0 4px var(--cell); }
@@ -48,9 +57,15 @@
     .square { position: relative; z-index: 1; min-height: 0; padding: 0; border: 1px solid var(--grid); border-width: 0 1px 1px 0; border-radius: 0; background: none; cursor: default; touch-action: manipulation; }
     .square:focus-visible { z-index: 2; outline-offset: -3px; }
     .water { grid-area: 2 / 2 / 12 / 12; background: var(--sea); box-shadow: 0 0 0 1px var(--grid); }
-    .placing .square, .aiming .square:not(.hit, .miss, .wait) { cursor: pointer; }
-    .aiming .square:not(.hit, .miss, .wait):hover { background: rgb(255 209 102 / .45); }
-    .aiming .water { box-shadow: 0 0 0 3px var(--accent); }
+    .placing .square, .powering .square, .aiming .square:not(.hit, .miss, .mine, .wait) { cursor: pointer; }
+    .aiming .square:not(.hit, .miss, .mine, .wait):hover { background: rgb(255 209 102 / .45); }
+    .aiming .water, .powering .water { box-shadow: 0 0 0 3px var(--accent); }
+    .square.seen { background: rgb(255 209 102 / .2); }
+    #own-board .seen::after { content: none; }
+    .square.seen-hit::after { content: ""; border: 3px dashed var(--accent); }
+    .square.seen-miss::after { content: ""; width: 12%; background: var(--accent); }
+    .square.seen-mine::after, .square.mine::after { content: ""; background: #0a1418; border: 3px solid var(--accent); }
+    .square.mine::after { border-color: var(--hit); }
     .square.good { background: rgb(255 255 255 / .35); }
     .square.bad { background: rgb(232 69 47 / .6); }
     .square::after { position: absolute; inset: 0; margin: auto; width: 46%; aspect-ratio: 1; border-radius: 50%; }
@@ -60,15 +75,22 @@
     .square.last { box-shadow: inset 0 0 0 3px var(--ink); }
     .square.last::after { animation: land .35s ease-out; }
     @keyframes land { from { transform: scale(3); opacity: 0; } }
-    .ship { pointer-events: none; }
+    .ship, .fx { pointer-events: none; }
+    .fx { z-index: 3; overflow: hidden; animation: fade 1.8s ease-in forwards; }
+    .fx.uav { background: rgb(255 209 102 / .35); }
+    .fx.uav svg { display: block; width: 100%; animation: fly 1.8s linear; }
+    .fx.torpedo { background: linear-gradient(var(--way), transparent, #f4f7f2); animation: run .7s ease-in, fade 1.8s ease-in forwards; }
+    @keyframes fade { 70% { opacity: 1; } to { opacity: 0; } }
+    @keyframes fly { from { transform: translateY(110%); } to { transform: translateY(-110%); } }
+    @keyframes run { from { clip-path: inset(0 100% 100% 0); } to { clip-path: inset(0); } }
     .ship svg { display: block; width: 100%; height: 100%; }
     .ship.sunk { opacity: .5; }
 
-    #tray { display: grid; gap: 4px; max-width: 360px; }
+    #tray { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     #tray button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 4px 12px; font-weight: 400; }
     #tray button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
     #tray .placed svg { opacity: .3; }
-    #tray svg { height: 28px; }
+    #tray svg { height: 22px; }
     #tray small { margin-left: auto; color: var(--dim); font-size: 14px; }
     #targets { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 12px 0 0 var(--cell); padding: 0; list-style: none; }
     #targets svg { display: block; height: 18px; }
@@ -87,12 +109,15 @@
       .boards { flex-direction: column; align-items: center; }
       .boards #enemy { order: -1; }
       #dock .row { margin-top: 0; }
-      #tray { grid-template-columns: 1fr 1fr; max-width: none; }
+      #match header { flex-direction: column; gap: 8px; }
+      #actions { justify-content: start; }
+      #detail { min-height: 48px; } /* the board must not jump under a finger */
+      #actions button { padding: 8px 10px; }
       #tray button { padding: 4px 8px; gap: 8px; font-size: 14px; }
       #tray svg { height: 18px; }
       #tray small { display: none; }
     }
-    @media (prefers-reduced-motion: reduce) { .square.last::after { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .square.last::after, .fx.uav svg, .fx.torpedo { animation: none; } }
   </style>
   <script async src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
     integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu" crossorigin="anonymous"></script>
@@ -102,7 +127,7 @@
   <main id="start">
     <div class="lobby">
       <h1>Battleships</h1>
-      <p class="dim">The classic, online for two. Sink all 7 enemy ships first.</p>
+      <p class="dim">Online for two. Sink all 7 enemy ships first.</p>
       <p id="status" role="status"></p>
 
       <div id="home">
@@ -129,7 +154,17 @@
         <button id="cancel" type="button">Cancel</button>
       </div>
 
-      <p id="rules" class="dim">Place your ships, then take turns firing one shot at the other grid. A red peg is a hit, a white peg is a miss. You are told when a ship sinks.</p>
+      <div id="rules">
+        <p class="dim">Take turns firing one shot. A red peg is a hit, a white peg is a miss. The first three below work once each and cost your turn.</p>
+        <dl>
+          <dt>UAV</dt><dd>Shows what is in a 3 x 3 area</dd>
+          <dt>Torpedo</dt><dd>Runs along a row or column and hits the first thing in its way</dd>
+          <dt>Dive</dt><dd>Moves one undamaged ship by one square</dd>
+          <dt>Mines</dt><dd>You hide 3. Whoever hits one loses their next turn</dd>
+          <dt>Decoy</dt><dd>Looks like a cruiser until it sinks</dd>
+          <dt>Last stand</dt><dd>With one ship left you fire twice per turn</dd>
+        </dl>
+      </div>
       <a class="button" href="/">Main menu</a>
     </div>
     <div id="sample" class="board" inert aria-hidden="true"></div>
@@ -141,7 +176,16 @@
         <p id="title"></p>
         <p id="detail"></p>
       </div>
-      <button id="open-menu" type="button">Menu</button>
+      <div id="actions">
+        <span id="horn-news" role="status"></span>
+        <div id="powers" role="group" aria-label="Powers, once each">
+          <button id="uav" type="button">UAV</button>
+          <button id="torpedo" type="button">Torpedo</button>
+          <button id="dive" type="button">Dive</button>
+        </div>
+        <button id="horn" type="button">Horn</button>
+        <button id="open-menu" type="button">Menu</button>
+      </div>
     </header>
     <div class="boards">
       <section aria-labelledby="own-title">
