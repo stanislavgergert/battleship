@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Battleships: online for two</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { color-scheme: dark; --ink: #f1f5ee; --dim: #afc4c6; --accent: #ffd166; --night: #0b2027; --panel: #14323b; --line: #3b6470; --sea: #1f6078; --grid: #4a8aa0; --hit: #e8452f; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100vh; background: var(--night); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+    h1 { margin: 0; font-size: 48px; line-height: 1.1; letter-spacing: -1px; }
+    h2 { margin: 0; font-size: 20px; }
+    p { margin: 8px 0; }
+    .dim { color: var(--dim); }
+    button, .button, input[type="text"] { font: inherit; min-height: 44px; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+    button, .button { cursor: pointer; font-weight: 600; }
+    .button { display: inline-block; text-decoration: none; }
+    button:hover, .button:hover { border-color: var(--accent); }
+    button:disabled { opacity: .45; cursor: default; border-color: var(--line); }
+    .primary { background: var(--accent); border-color: var(--accent); color: #241a00; }
+    .primary:hover:enabled { background: #ffe09a; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+    .row input { flex: 1; min-width: 0; }
+
+    #start { min-height: 100vh; display: flex; align-items: center; gap: 48px 80px; padding: 24px clamp(24px, 7vw, 120px); }
+    .lobby { width: min(420px, 100%); }
+    #status { min-height: 48px; color: var(--accent); }
+    #host { width: 100%; }
+    #join-form { margin-top: 24px; }
+    #code { text-transform: uppercase; letter-spacing: 3px; }
+    #room-code { margin: 0; font: 700 44px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 6px; color: var(--accent); }
+    #rules { margin: 24px 0; padding-top: 16px; border-top: 1px solid var(--line); }
+
+    #match { --cell: clamp(24px, min((100vw - 128px) / 22, (100vh - 270px) / 11), 56px); min-height: 100vh; padding: 16px 24px 24px; }
+    #match header { display: flex; align-items: start; justify-content: space-between; gap: 16px; max-width: calc(var(--cell) * 22 + 56px); min-height: 84px; margin: 0 auto 12px; }
+    #title { margin: 0; font-size: 28px; font-weight: 700; line-height: 1.2; }
+    .your-turn #title { color: var(--accent); }
+    #detail { margin: 4px 0 0; color: var(--dim); }
+    .boards { display: flex; justify-content: center; gap: 24px 56px; }
+    .boards > section { width: calc(var(--cell) * 11); }
+    .boards h2 { margin: 0 0 4px var(--cell); }
+
+    .board { display: grid; grid-template: repeat(11, var(--cell)) / repeat(11, var(--cell)); user-select: none; }
+    .board > span { display: grid; place-content: center; color: var(--dim); font-size: 14px; }
+    .square { position: relative; z-index: 1; min-height: 0; padding: 0; border: 1px solid var(--grid); border-width: 0 1px 1px 0; border-radius: 0; background: none; cursor: default; touch-action: manipulation; }
+    .square:focus-visible { z-index: 2; outline-offset: -3px; }
+    .water { grid-area: 2 / 2 / 12 / 12; background: var(--sea); box-shadow: 0 0 0 1px var(--grid); }
+    .placing .square, .aiming .square:not(.hit, .miss, .wait) { cursor: pointer; }
+    .aiming .square:not(.hit, .miss, .wait):hover { background: rgb(255 209 102 / .45); }
+    .aiming .water { box-shadow: 0 0 0 3px var(--accent); }
+    .square.good { background: rgb(255 255 255 / .35); }
+    .square.bad { background: rgb(232 69 47 / .6); }
+    .square::after { position: absolute; inset: 0; margin: auto; width: 46%; aspect-ratio: 1; border-radius: 50%; }
+    .square.miss::after { content: ""; background: #f4f7f2; width: 32%; }
+    .square.hit::after { content: ""; background: var(--hit); box-shadow: 0 0 0 2px #fff3; }
+    .square.wait::after { content: ""; border: 2px solid var(--accent); }
+    .square.last { box-shadow: inset 0 0 0 3px var(--ink); }
+    .square.last::after { animation: land .35s ease-out; }
+    @keyframes land { from { transform: scale(3); opacity: 0; } }
+    .ship { pointer-events: none; }
+    .ship svg { display: block; width: 100%; height: 100%; }
+    .ship.sunk { opacity: .5; }
+
+    #tray { display: grid; gap: 4px; max-width: 360px; }
+    #tray button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 4px 12px; font-weight: 400; }
+    #tray button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    #tray .placed svg { opacity: .3; }
+    #tray svg { height: 28px; }
+    #tray small { margin-left: auto; color: var(--dim); font-size: 14px; }
+    #targets { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 12px 0 0 var(--cell); padding: 0; list-style: none; }
+    #targets svg { display: block; height: 18px; }
+    #targets .sunk { opacity: .55; background: linear-gradient(var(--hit), var(--hit)) center / 100% 3px no-repeat; }
+    #targets .sunk svg { opacity: .4; }
+
+    #result { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 16px; }
+    dialog { width: min(420px, 100vw - 24px); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 24px; }
+    dialog::backdrop { background: rgb(3 12 16 / .65); }
+    dialog .row > * { flex: 1; text-align: center; white-space: nowrap; }
+
+    #sample { --cell: min(44px, (100vw - 620px) / 11); margin-left: auto; }
+    @media (max-width: 960px) { #sample { display: none; } }
+    @media (max-width: 760px) {
+      #match { --cell: min((100vw - 24px) / 11, 48px); padding: 12px; }
+      .boards { flex-direction: column; align-items: center; }
+      .boards #enemy { order: -1; }
+      #dock .row { margin-top: 0; }
+      #tray { grid-template-columns: 1fr 1fr; max-width: none; }
+      #tray button { padding: 4px 8px; gap: 8px; font-size: 14px; }
+      #tray svg { height: 18px; }
+      #tray small { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { .square.last::after { animation: none; } }
+  </style>
+  <script async src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
+    integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu" crossorigin="anonymous"></script>
+  <script type="module" src="./src/main.js"></script>
+</head>
+<body>
+  <main id="start">
+    <div class="lobby">
+      <h1>Battleships</h1>
+      <p class="dim">The classic, online for two. Sink all 7 enemy ships first.</p>
+      <p id="status" role="status"></p>
+
+      <div id="home">
+        <button id="host" class="primary" type="button">Host a game</button>
+        <form id="join-form">
+          <label for="code">Room code from your friend</label>
+          <div class="row">
+            <input id="code" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false">
+            <button id="join" type="submit">Join</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="wait" hidden>
+        <div id="room" hidden>
+          <p>Room code</p>
+          <p id="room-code"></p>
+          <label for="invite">Invite link</label>
+          <div class="row">
+            <input id="invite" type="text" readonly>
+            <button id="copy" type="button">Copy link</button>
+          </div>
+        </div>
+        <button id="cancel" type="button">Cancel</button>
+      </div>
+
+      <p id="rules" class="dim">Place your ships, then take turns firing one shot at the other grid. A red peg is a hit, a white peg is a miss. You are told when a ship sinks.</p>
+      <a class="button" href="/">Main menu</a>
+    </div>
+    <div id="sample" class="board" inert aria-hidden="true"></div>
+  </main>
+
+  <main id="match" hidden>
+    <header>
+      <div role="status">
+        <p id="title"></p>
+        <p id="detail"></p>
+      </div>
+      <button id="open-menu" type="button">Menu</button>
+    </header>
+    <div class="boards">
+      <section aria-labelledby="own-title">
+        <h2 id="own-title">Your fleet</h2>
+        <div id="own-board" class="board"></div>
+      </section>
+      <section id="dock" aria-label="Ships to place">
+        <div class="row">
+          <button id="rotate" type="button">Rotate (R)</button>
+          <button id="random" type="button">Random</button>
+          <button id="ready" class="primary" type="button">Ready</button>
+        </div>
+        <div id="tray"></div>
+      </section>
+      <section id="enemy" aria-labelledby="enemy-title" hidden>
+        <h2 id="enemy-title">Enemy waters</h2>
+        <div id="enemy-board" class="board"></div>
+        <ul id="targets" aria-label="Enemy ships"></ul>
+      </section>
+    </div>
+    <div id="result" hidden>
+      <span id="waiting" class="dim">Waiting for host to start a rematch</span>
+      <button id="rematch" class="primary" type="button">Rematch</button>
+      <button id="result-leave" type="button">Leave</button>
+    </div>
+  </main>
+
+  <dialog id="menu" aria-labelledby="menu-title">
+    <h2 id="menu-title">Menu</h2>
+    <p class="dim">Leaving ends the match for both of you.</p>
+    <div class="row">
+      <button id="resume" class="primary" type="button" autofocus>Resume</button>
+      <button id="leave" type="button">Leave the match</button>
+      <a class="button" href="/">Main menu</a>
+    </div>
+    <label><input id="mute" type="checkbox"> Mute sound</label>
+  </dialog>
+</body>
+</html>
